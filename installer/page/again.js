@@ -82,7 +82,7 @@ export function AfterTheRun({ page, over }) {
       {failed ? (
         <>
           <p className="lede">{failed.text}</p>
-          {to && !sent && (
+          {to && (
             <p className="lede small">
               If you need help, attach your log to {email}: it's {logFile}.
             </p>

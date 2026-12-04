@@ -627,10 +627,20 @@ async function startAnother(addressFile, say) {
     // PowerShell itself can hang (a policy's transcript, a scan): it has the same time as the rest.
     const timer = setTimeout(() => {
       starter.kill();
+      // If it had started it, the new Installer is ended too, so it can't turn up later.
+      const late = Number(printed.trim().split(/\r?\n/).at(-1));
+      if (Number.isInteger(late) && late > 0) {
+        try {
+          process.kill(late);
+        } catch {}
+      }
+      say(`Start again: PowerShell didn't finish in time${told() ? `, saying: ${told()}` : ''}`);
       reject(new Error(`PowerShell didn't start it within ${anotherStartsWithin / 1000} seconds`));
     }, anotherStartsWithin);
     let printed = '';
     let complained = '';
+    /** What PowerShell printed, both ways, for the log. */
+    const told = () => [printed.trim(), complained.trim()].filter(Boolean).join(' / ');
     starter.stdout.setEncoding('utf8').on('data', (text) => (printed += text));
     starter.stderr.setEncoding('utf8').on('data', (text) => (complained += text));
     starter.once('error', (error) => {
@@ -641,15 +651,17 @@ async function startAnother(addressFile, say) {
       clearTimeout(timer);
       // The process id is the last thing it prints, and only on its output.
       const id = Number(printed.trim().split(/\r?\n/).at(-1));
-      say(`Start again: PowerShell finished with code ${code}${complained.trim() ? `, saying: ${complained.trim()}` : ''}`);
+      say(`Start again: PowerShell finished with code ${code}${told() ? `, saying: ${told()}` : ''}`);
       if (code === 0 && Number.isInteger(id) && id > 0) resolve(id);
-      else reject(new Error(`PowerShell couldn't start it (code ${code})`));
+      else reject(new Error(`PowerShell couldn't start it (code ${code}${complained.trim() ? `: ${complained.trim().split(/\r?\n/)[0]}` : ''})`));
     });
   });
-  while (performance.now() < until) {
+  // Checked once more after the time is up, so a page that's ready just then isn't ended.
+  for (;;) {
     const holder = await lockHolder(addressFile);
     if (holder && holder.pid === pid && holder.address) return { address: holder.address, already: false };
     if (!running(pid)) throw new Error('it ended before its page was ready');
+    if (performance.now() >= until) break;
     await sleep(100);
   }
   // Ended, so it can't turn up later and get in the way of the line pasted instead.

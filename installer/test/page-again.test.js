@@ -32,11 +32,11 @@ test('after Stop, the run offers Start again, gives up the lock, serves its log,
   await fakeMachine(where.home).setWaiting({ again: 30_000 });
   const run = await runOnPage(where, 'york');
   t.after(run.kill);
-  // Whatever Installer holds the lock at the end, other than this run, is the one Start again started.
-  t.after(async () => {
-    const { pid } = await lockOf(where.home);
-    if (pid && pid !== run.pid) endIt(pid);
-  });
+  // The Installer Start again starts, ended at the end. Its id is taken from the lock as soon as it
+  // has one, because the home (and its lock) is removed before this runs.
+  /** @type {number | undefined} */
+  let started;
+  t.after(() => started && endIt(started));
   const page = run.connect();
   await page.next((event) => event.type === 'question');
   const early = await run.request(`${run.url.pathname}again`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: run.url.origin }, body: '{}' });
@@ -57,6 +57,7 @@ test('after Stop, the run offers Start again, gives up the lock, serves its log,
   assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
   const goTo = await page.next((event) => event.type === 'goTo');
   const lock = await lockOf(where.home);
+  if (lock.pid && lock.pid !== run.pid) started = lock.pid;
   assert.equal(goTo.address, lock.address, "the page is sent to the new Installer's address, which its lock holds");
   assert.notEqual(lock.pid, run.pid, 'by a new Installer');
   await page.seen(page.events.at(-1)?.id ?? 0);

@@ -33,17 +33,17 @@ export async function lockHolder(file) {
 }
 
 /**
- * Whether a process of this person's is still running. One that can't be signalled (EPERM) is
- * another user's or an elevated one, which an Installer, started as the person, never is: its
- * process id has been taken since by something else.
+ * Whether a process is still running. One that can't be signalled (EPERM) is running, as the
+ * Bootstrap's Get-Process counts it: it may be an Installer started from an elevated PowerShell.
+ * A process id taken since by something else is caught by whether its page answers.
  * @param {number} pid
  */
 export function running(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM';
   }
 }
 
