@@ -2,6 +2,8 @@
 // Builds the folder published as one public Portall item:
 //
 //   york.ps1, install.ps1, york-debug.ps1, share-log.ps1  the pasted lines, copied as they are
+//   index.html     a page for anyone who opens the item's address itself, pointing to the
+//                  profiles' pages; Portall publishes only a folder with a page to open
 //   installer.zip  the Node program with everything it reads at run time and its
 //                  production dependencies, which the bootstrap unpacks and runs, and the
 //                  Installer page built from installer/page (installer/page/build.js) as
@@ -107,6 +109,33 @@ function zip(entries) {
   return Buffer.concat([...local, directory, end]);
 }
 
+const index = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Jumpstart</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d1d1f; --paper: #fbfbf8; --link: #0b57d0; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #ececea; --paper: #161615; --link: #8ab4f8; } }
+  body { margin: 0; padding: 3rem 16px; background: var(--paper); color: var(--ink); font: 1.0625rem/1.6 system-ui, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; }
+  a { color: var(--link); }
+</style>
+</head>
+<body>
+<main>
+<h1>Agent Jumpstart</h1>
+<p>This address serves the Installer's files. To set up, open your page and paste its line into PowerShell:</p>
+<ul>
+<li><a href="https://jumpstart-york.portall.dev/">University of York</a></li>
+<li><a href="https://jumpstart.portall.dev/">Everyone else</a></li>
+</ul>
+</main>
+</body>
+</html>
+`;
+
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 for (const name of pastedLines) await cp(join(repo, 'bootstrap', name), join(out, name));
@@ -127,4 +156,5 @@ try {
   await rm(staging, { recursive: true, force: true });
 }
 await writeFile(join(out, 'installer.zip'), zip(entries));
-console.log(`Built ${out}: ${pastedLines.join(', ')} and installer.zip (${entries.length} files)`);
+await writeFile(join(out, 'index.html'), index);
+console.log(`Built ${out}: ${pastedLines.join(', ')}, index.html and installer.zip (${entries.length} files)`);
