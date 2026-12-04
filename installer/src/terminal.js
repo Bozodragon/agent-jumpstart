@@ -248,7 +248,7 @@ export async function openTerminal() {
       return task(({ link, code }) => {
         if (link) step(`${link.label}: ${link.url}`);
         if (code) step(`Your code: ${code}`);
-      });
+      }, () => {});
     },
     problem(line) {
       log.message(line, { symbol: styleText('red', 'x') });

@@ -21,8 +21,10 @@
 //
 // A fourth, for tests only, which the bootstrap never passes:
 //   --profiles <folder>   take profiles from this folder instead of the repo's
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { openLog } from './log.js';
 import { endAfterSkipped, setUpClaude } from './claude.js';
@@ -216,7 +218,7 @@ async function main() {
   if (options.profiles) log.write(`Profiles from: ${options.profiles}`);
   const machine = openMachine(places, log, frontEnd.screen);
   // A page closed partway is waited for at the next question by the machine's clock, as above.
-  page?.use({ waitFor: machine.waitFor, say: (line) => log.write(`Installer page: ${line}`) });
+  page?.use({ waitFor: machine.waitFor, say: (line) => log.write(`Installer page: ${line}`), logPath: log.path, staysForAgain: machine.staysForAgain });
   // Nothing happens until a page is there to show it. With none, the run stops before it has run
   // or changed anything, and the Bootstrap, seeing it end with no page, runs it in the window.
   /** Why no page can be counted on, if none can: the Bootstrap knows of one only from the connected file. @type {string | undefined} */
@@ -258,6 +260,8 @@ async function main() {
     recordDone(rows);
     note(ending, rows, step);
   };
+  /** Whether the run got to its ending with every step working: only then isn't Start again offered. */
+  let allDone = false;
 
   try {
     const offered = await loadProfile(options.profile, options.profiles);
@@ -265,7 +269,11 @@ async function main() {
     const unattended = answers !== undefined;
 
     // The setup page isn't opened: the person has just pasted its line into this window.
-    frontEnd.start(`Agent Jumpstart · ${offered.name}`, { setupPage: offered.page, shareLogLine: offered.shareLogLine });
+    frontEnd.start(`Agent Jumpstart · ${offered.name}`, {
+      setupPage: offered.page,
+      shareLogLine: offered.shareLogLine,
+      ...(offered.logGoesTo && offered.logEmail ? { sendLog: { name: offered.logGoesTo, email: offered.logEmail } } : {}),
+    });
 
     // A re-run asks nothing an earlier run already wrote down, unless the person chooses to change it.
     const earlier = await readEarlierSettings(places.settings, offered.id, log);
@@ -458,6 +466,7 @@ async function main() {
     else if (!foundT3 && t3.opened) log.write("Ending: T3 Code isn't opened again: its install just started it");
     else await openT3(foundT3?.channel ?? choices.channel, context);
     showEnding(ending, { top: basename(choices.topWorkspace), t3Installed: t3.installed, tools: named, log, frontEnd });
+    allDone = ending.failed.length === 0 && ending.closing === undefined;
     log.write('Installer finished');
     return 0;
   } catch (error) {
@@ -491,6 +500,8 @@ async function main() {
   } finally {
     for (const each of atEnd) await each().catch((error) => log.write(`Tidying up once the run was over failed: ${messageOf(error)}`));
     if (options.debug) await logUserPath(machine, log, 'after');
+    // Rather than send the person back to PowerShell to paste the line again, the page offers to.
+    if (page && !allDone) await page.offerAgain(() => startAnother(places.pageAddress));
     await frontEnd.close();
   }
 }
@@ -528,6 +539,36 @@ async function openFrontEnd(options, places) {
   } catch (error) {
     return { why: `The Installer page couldn't be served, so the Installer stops, for the Bootstrap to run it in the window with --terminal: ${messageOf(error)}` };
   }
+}
+
+/** How long a new Installer, started by Start again, has to write its page's address. */
+const anotherStartsWithin = 30_000;
+
+/**
+ * Starts a new Installer, as the pasted line does: this one's Node and flags, out of sight, left
+ * running once this one exits. Resolves with its page's address once it has written it to the
+ * lock (whose second line is its process id); rejects if it ends first, or takes too long.
+ * @param {string} addressFile
+ * @returns {Promise<string>}
+ */
+async function startAnother(addressFile) {
+  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { detached: true, windowsHide: true, stdio: 'ignore' });
+  await new Promise((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', reject);
+  });
+  /** @type {number | null} */
+  let ended = null;
+  child.once('exit', (code) => (ended = code ?? -1));
+  child.unref();
+  const until = performance.now() + anotherStartsWithin;
+  while (performance.now() < until) {
+    const [address, pid] = await readFile(addressFile, 'utf8').then((text) => text.split(/\r?\n/).map((line) => line.trim()), () => []);
+    if (address && pid === String(child.pid)) return address;
+    if (ended !== null) throw new Error(`it ended with code ${ended} before its page was ready`);
+    await sleep(100);
+  }
+  throw new Error(`its page wasn't ready within ${anotherStartsWithin / 1000} seconds`);
 }
 
 /**

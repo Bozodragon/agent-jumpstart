@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -29,7 +29,11 @@ const localTime = (when, separator = ':') =>
  */
 export function openLog(folder, { debug = false, now = new Date() } = {}) {
   mkdirSync(folder, { recursive: true });
-  const path = join(folder, `install-${localDate(now)}-${localTime(now, '')}.log`);
+  // A run started in the same second as another (Start again can be that quick) gets a log of its
+  // own, named to sort after the other's, as share-log.ps1 takes the last by name as the newest.
+  const stem = `install-${localDate(now)}-${localTime(now, '')}`;
+  let path = join(folder, `${stem}.log`);
+  for (let count = 2; existsSync(path); count++) path = join(folder, `${stem}_${count}.log`);
   /** @param {string[]} lines */
   const append = (lines) => {
     const when = localTime(new Date());

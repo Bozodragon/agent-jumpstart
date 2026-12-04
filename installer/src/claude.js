@@ -234,23 +234,45 @@ function onThePage(name, program, { machine, frontEnd }, say) {
     async run() {
       if (!listenerBlocked) {
         frontEnd.notice(notice, title);
-        const ran = await frontEnd.signIn((show) => {
-          let shown = false;
-          return machine.runOnScreenAndKeep(program, authLogin.args, {
+        /** Whether no link came within `noLinkWithin`, so the piped sign-in was ended. */
+        let noLink = false;
+        const ran = await frontEnd.signIn((show, end) => {
+          /** @type {() => void} */
+          let linkShown = () => {};
+          const shown = new Promise((resolve) => (linkShown = () => resolve(undefined)));
+          let showing = false;
+          const running = machine.runOnScreenAndKeep(program, authLogin.args, {
             env: authLogin.env,
             watch(printed) {
               const link = pasteLinkIn(printed);
-              if (shown || link === undefined) return;
-              shown = true;
+              if (showing || link === undefined) return;
+              showing = true;
+              linkShown();
               show({ link: { url: link, label: 'If no tab opens, use this link' }, codeBox: checkCode });
             },
           });
+          // Claude prints its link at once. None by now means its output can't be read (its
+          // wording has changed before), and the page would show nothing to sign in with: its
+          // own window shows the link, however it's worded.
+          machine.waitFor(Promise.race([shown, running]), noLinkWithin).then((came) => {
+            if (came || showing) return;
+            noLink = true;
+            end();
+          });
+          return running;
         });
-        if (!listenerCouldntStart(ran.output)) return ran;
-        listenerBlocked = true;
-        for (const line of withoutWhatWasTyped(ran.output)) say(`sign-in said: ${line}`);
-        say(`sign-in finished with code ${ran.code}`);
-        say("its local listener couldn't start, and without it Claude takes a pasted code only in a terminal, so its sign-in runs in a window of its own");
+        if (noLink) {
+          listenerBlocked = true;
+          for (const line of withoutWhatWasTyped(ran.output)) say(`sign-in said: ${line}`);
+          say(`sign-in finished with code ${ran.code}`);
+          say(`no link the page could show came within ${noLinkWithin / 1000} seconds, so its sign-in runs in a window of its own`);
+        } else {
+          if (!listenerCouldntStart(ran.output)) return ran;
+          listenerBlocked = true;
+          for (const line of withoutWhatWasTyped(ran.output)) say(`sign-in said: ${line}`);
+          say(`sign-in finished with code ${ran.code}`);
+          say("its local listener couldn't start, and without it Claude takes a pasted code only in a terminal, so its sign-in runs in a window of its own");
+        }
       }
       frontEnd.notice(inAWindow, title);
       const ran = await frontEnd.signIn(() => machine.runInItsOwnWindow(program, authLogin.args, inItsWindow));
@@ -275,17 +297,33 @@ function onThePage(name, program, { machine, frontEnd }, say) {
 const listenerCouldntStart = (output) => plainLines(output).some((line) => /Login failed:.*\blocal listener\b/i.test(line));
 
 /**
- * The paste-a-code address `claude auth login` prints ("If the browser didn't open, visit: …"),
- * once it has printed the whole line.
+ * The paste-a-code address `claude auth login` prints after "If the browser didn't open, visit:",
+ * once it has printed the whole line: on the same line, as earlier releases print it, or on the
+ * line after, as 2.1.336 does.
  * @param {string} printed
  */
 function pasteLinkIn(printed) {
-  for (const line of wholeLines(printed)) {
-    const link = /visit:\s*(https:\/\/\S+)/.exec(line)?.[1];
+  const lines = wholeLines(printed);
+  let afterVisit = false;
+  for (const line of lines) {
+    const link = (afterVisit ? /^\s*(https:\/\/\S+)/ : /visit:\s*(https:\/\/\S+)/).exec(line)?.[1];
+    if (link) return link;
+    afterVisit = /visit:\s*$/.test(line);
+  }
+  // Worded some other way: its sign-in address, wherever it is.
+  for (const line of lines) {
+    const link = /https:\/\/\S+\/oauth\/\S+/.exec(line)?.[0];
     if (link) return link;
   }
   return undefined;
 }
+
+/**
+ * How long Claude's sign-in on the page may go without a link the page can show, before it's
+ * ended and run in a window of its own. Claude prints its link at once; this is long enough that
+ * a sign-in in the tab Claude opened by itself has usually finished first.
+ */
+const noLinkWithin = 60_000;
 
 /**
  * The outcome of a step of Claude Code's own route: installed, or why not, and whether it failed

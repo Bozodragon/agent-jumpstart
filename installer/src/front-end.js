@@ -105,10 +105,11 @@
  *   how far it has got through `progress` (the terminal shows a percentage beside the message,
  *   or the amount so far when the total isn't known); it needn't. It may pass on what a program
  *   it runs prints through `output`, for a front end that shows it.
- * @property {<T>(task: (show: (shown: SignInShown) => void) => Promise<T>) => Promise<T>} signIn
+ * @property {<T>(task: (show: (shown: SignInShown) => void, end: () => void) => Promise<T>) => Promise<T>} signIn
  *   A sign-in under way in the person's browser, for a front end whose screen isn't the person's
  *   window (`inWindow` false), so the program can't be seen or answered there: `task` runs it and
- *   hands `show` the link and code the person needs as the program prints them. The notice just
+ *   hands `show` the link and code the person needs as the program prints them. `end` ends the
+ *   program on the screen, for a sign-in that gives up on it (no link came). The notice just
  *   before it is its explanation, and the page shows the two as one screen, until `task` is over.
  *   Like `busy`, nothing else may be shown while it runs. (The terminal shows the link and code as
  *   steps, and no code box: there, the program reads the window itself.)

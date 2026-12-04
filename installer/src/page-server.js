@@ -16,6 +16,8 @@
 //   POST /<secret>/back      going back to an earlier question, `{ to }`, passed to `back`
 //   POST /<secret>/seen      `{ connection, event }`: that page has every event up to `event`
 //   POST /<secret>/stop      the person pressed Stop, passed to `stop`
+//   POST /<secret>/again     the person pressed Start again, once the run is over, passed to `again`
+//   GET  /<secret>/log       the run's log as it is now, as plain text, for Send the log
 //   GET  /favicon.ico        answered with nothing, so the browser stops asking: the page names its
 //                            own icon, under the secret path like its other files
 //
@@ -108,12 +110,14 @@ async function readPage(folder) {
 
 /**
  * Starts the server. It's open, and listening, once this resolves.
- * @param {{ answer: AnswerHandler, back?: AnswerHandler, stop?: () => void, page?: string }} options
+ * @param {{ answer: AnswerHandler, back?: AnswerHandler, stop?: () => void, again?: () => { status: number, body: object }, log?: () => Promise<string | undefined>, page?: string }} options
  *   `answer` is given every answer a page posts; `back`, every going back (refused, if not given);
- *   `stop`, each press of Stop; `page` is the built page's folder (`builtPage`, if not given).
+ *   `stop`, each press of Stop; `again`, each press of Start again (refused, if not given); `log`
+ *   gives the log's text, or nothing while there's none; `page` is the built page's folder
+ *   (`builtPage`, if not given).
  * @returns {Promise<PageServer>}
  */
-export async function openPageServer({ answer, back, stop = () => {}, page = builtPage }) {
+export async function openPageServer({ answer, back, stop = () => {}, again, log, page = builtPage }) {
   const files = await readPage(page);
   const secret = randomBytes(24).toString('base64url');
   /** @type {{ id: number, data: string }[]} */
@@ -234,10 +238,20 @@ export async function openPageServer({ answer, back, stop = () => {}, page = bui
         stop();
         return reply(response, 200, { ok: true });
       }
+      if (rest === 'again') {
+        const { status, body } = again ? again() : { status: 409, body: { ok: false, reason: "The Installer can't start again from here." } };
+        return reply(response, status, body);
+      }
       return reply(response, 404, { reason: 'Not found.' });
     }
     if (request.method !== 'GET') return reply(response, 405, { reason: 'Not allowed.' });
     if (rest === 'events') return stream(request, response);
+    if (rest === 'log') {
+      const text = log ? await log() : undefined;
+      if (text === undefined) return reply(response, 404, { reason: "There's no log yet." });
+      response.writeHead(200, { ...sharedHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      return response.end(text);
+    }
     const file = files.get(rest === '' ? 'index.html' : rest);
     if (!file) return reply(response, 404, { reason: 'Not found.' });
     response.writeHead(200, { ...sharedHeaders, 'Content-Type': file.type, 'Content-Length': file.bytes.length });

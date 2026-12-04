@@ -11,6 +11,7 @@ import { Thumb } from './overlay.js';
 import { icons } from './parts.js';
 import { Screen, announced, postAnswer, postBack } from './screens.js';
 import { StopButton } from './stop.js';
+import { AfterTheRun } from './again.js';
 
 /** @typedef {import('./pacing.js').PageEvent} PageEvent */
 /** @typedef {import('./pacing.js').Shown} Shown */
@@ -32,8 +33,12 @@ function App() {
       /** @type {PageEvent} */
       const event = { ...JSON.parse(message.data), id: Number(message.lastEventId) };
       dispatch({ type: 'event', event, now: performance.now() });
-      // The run's last words: the server is about to close, and the page keeps them on screen.
-      if (event.type === 'finish') events.close();
+      // Start again has started a new Installer: the page moves to it. (After the run's last
+      // words the page keeps listening: a run that didn't all work stays to offer Start again.)
+      if (event.type === 'goTo' && typeof event.address === 'string') {
+        events.close();
+        window.location.replace(event.address);
+      }
     };
     // However the run ended (a stop sends no last words), the server says so as it closes, and
     // the page stops listening rather than keep trying a server that's gone.
@@ -84,6 +89,7 @@ function App() {
               goBack: back === undefined ? undefined : () => postBack(back),
               carryOn: (screen) => dispatch({ type: 'continue', screen, now: performance.now() }),
               shareLogLine: page.shareLogLine,
+              after: <AfterTheRun page={page} over={over} />,
             }}
           />
           <div className="foot" aria-hidden="true" />

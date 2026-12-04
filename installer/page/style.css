@@ -558,3 +558,7 @@ form { margin: 0; }
   .badge.is-ring svg { animation: breathe 1.8s ease-in-out infinite alternate; }
   @keyframes breathe { from { opacity: .45; } to { opacity: 1; } }
 }
+
+/* Start again and Send the log, under a run that ended without everything working (again.js). */
+.again { margin-top: 2rem; animation: fade-in .3s ease .5s both; }
+.again .actions { margin-top: 1rem; }
