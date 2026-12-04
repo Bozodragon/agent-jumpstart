@@ -23,7 +23,7 @@
 //   --profiles <folder>   take profiles from this folder instead of the repo's
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { openLog } from './log.js';
@@ -34,7 +34,7 @@ import { setUpExtraTools } from './extra-tools.js';
 import { setUpGitHub, signedInBefore } from './github.js';
 import { loadManifest, toolEntry } from './manifest.js';
 import { findPlaces } from './places.js';
-import { openMachine } from './machine.js';
+import { openMachine, system32 } from './machine.js';
 import { autoMemoryInUse, switchOffAutoMemory } from './memory.js';
 import { fullSkillsSizes, loadProfile, withFullSkills, withTeam } from './profile.js';
 import { logProxySetting } from './proxy.js';
@@ -46,7 +46,7 @@ import { installTools, isRecord } from './tools.js';
 import { openTerminal } from './terminal.js';
 import { inWordsOrNone } from './text.js';
 import { openInstallerPage } from './installer-page.js';
-import { holdLock } from './lock.js';
+import { holdLock, lockHolder, running } from './lock.js';
 import { setWindowTitle } from './window.js';
 import { addToT3, createWorkspaces } from './workspaces.js';
 
@@ -545,29 +545,81 @@ async function openFrontEnd(options, places) {
 const anotherStartsWithin = 30_000;
 
 /**
+ * The command that starts a new Installer out of sight as the Bootstrap does, with
+ * `Start-Process -WindowStyle Hidden`, which gives it a console of its own that nobody sees. The
+ * programs it runs share that console, so none flashes a window. Started `detached`, it would
+ * have no console at all, and each console program it ran would get a window of its own.
+ * PowerShell, here a child of this hidden Installer, shares its console and shows nothing.
+ * Node's job lets PowerShell's children break away, so the new Installer outlives this one.
+ * Node, the arguments (each quoted, as Start-Process joins them with spaces) and the folder are
+ * passed in environment variables, so nothing in them needs PowerShell's quoting, and they're
+ * cleared before the new Installer starts. It prints the new Installer's process id.
+ */
+const startHidden = [
+  '$node = $env:JUMPSTART_NODE; $arguments = $env:JUMPSTART_ARGUMENTS; $folder = $env:JUMPSTART_FOLDER',
+  'Remove-Item Env:JUMPSTART_NODE, Env:JUMPSTART_ARGUMENTS, Env:JUMPSTART_FOLDER',
+  '$started = Start-Process -FilePath $node -ArgumentList $arguments -WorkingDirectory $folder -WindowStyle Hidden -PassThru',
+  '$started.Id',
+].join('; ');
+
+/**
  * Starts a new Installer, as the pasted line does: this one's Node and flags, out of sight, left
- * running once this one exits. Resolves with its page's address once it has written it to the
- * lock (whose second line is its process id); rejects if it ends first, or takes too long.
+ * running once this one exits. If another Installer holds the lock by then (the line was pasted
+ * again), none is started, and that one's page is where the page goes. Resolves with the page's
+ * address once the new Installer has written it to the lock (whose second line is its process
+ * id); rejects if it ends first, or takes too long, and then ends it.
  * @param {string} addressFile
- * @returns {Promise<string>}
+ * @returns {Promise<{ address: string, already: boolean }>}
  */
 async function startAnother(addressFile) {
-  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { detached: true, windowsHide: true, stdio: 'ignore' });
-  await new Promise((resolve, reject) => {
-    child.once('spawn', resolve);
-    child.once('error', reject);
+  const other = await lockHolder(addressFile);
+  if (other && other.pid !== process.pid) {
+    if (other.address) return { address: other.address, already: true };
+    throw new Error('another Installer is already running in PowerShell');
+  }
+  const args = [...process.execArgv, ...process.argv.slice(1)];
+  /** @type {number} */
+  const pid = await new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') {
+      const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        if (child.pid === undefined) reject(new Error('it has no process id'));
+        else resolve(child.pid);
+      });
+      return;
+    }
+    if (args.some((arg) => arg.includes('"'))) return reject(new Error('its arguments have a quote in them'));
+    const env = {
+      ...process.env,
+      JUMPSTART_NODE: process.execPath,
+      JUMPSTART_ARGUMENTS: args.map((arg) => `"${arg}"`).join(' '),
+      JUMPSTART_FOLDER: process.cwd(),
+    };
+    const powershell = system32(join('WindowsPowerShell', 'v1.0', 'powershell.exe'));
+    const starter = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', startHidden], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let printed = '';
+    starter.stdout.setEncoding('utf8').on('data', (text) => (printed += text));
+    starter.stderr.setEncoding('utf8').on('data', (text) => (printed += text));
+    starter.once('error', reject);
+    starter.once('close', (code) => {
+      const id = Number(printed.trim().split(/\r?\n/).at(-1));
+      if (code === 0 && Number.isInteger(id) && id > 0) resolve(id);
+      else reject(new Error(`PowerShell couldn't start it (code ${code}): ${printed.trim() || 'it said nothing'}`));
+    });
   });
-  /** @type {number | null} */
-  let ended = null;
-  child.once('exit', (code) => (ended = code ?? -1));
-  child.unref();
   const until = performance.now() + anotherStartsWithin;
   while (performance.now() < until) {
-    const [address, pid] = await readFile(addressFile, 'utf8').then((text) => text.split(/\r?\n/).map((line) => line.trim()), () => []);
-    if (address && pid === String(child.pid)) return address;
-    if (ended !== null) throw new Error(`it ended with code ${ended} before its page was ready`);
+    const holder = await lockHolder(addressFile);
+    if (holder && holder.pid === pid && holder.address) return { address: holder.address, already: false };
+    if (!running(pid)) throw new Error('it ended before its page was ready');
     await sleep(100);
   }
+  // Ended, so it can't turn up later and get in the way of the line pasted instead.
+  try {
+    process.kill(pid);
+  } catch {}
   throw new Error(`its page wasn't ready within ${anotherStartsWithin / 1000} seconds`);
 }
 

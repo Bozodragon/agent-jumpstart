@@ -6,6 +6,9 @@
 // - Send the log: copies the run's log, as it is now, and opens an email to whoever the profile
 //   says helps (`logGoesTo` at `logEmail`), the same draft the setup page links to, ready for the
 //   log to be pasted in. A page can't attach a file to an email, so pasting is the one step left.
+//   The email is also a link, in case the browser didn't open it.
+//
+// Once the Installer has gone, the buttons go, but what they said stays.
 import { useState } from 'react';
 import { copy } from './parts.js';
 
@@ -33,11 +36,14 @@ function draftTo({ name, email }) {
 export function AfterTheRun({ page, over }) {
   const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState(/** @type {string | undefined} */ (undefined));
-  const [sent, setSent] = useState(/** @type {'copied' | 'not copied' | 'no log' | undefined} */ (undefined));
-  const offered = page.events.some((event) => event.type === 'again');
+  const [sent, setSent] = useState(/** @type {'copied' | 'not copied' | 'gone' | undefined} */ (undefined));
+  const offer = page.events.find((event) => event.type === 'again');
   const failed = page.events.find((event) => event.type === 'againFailed');
-  if (!offered) return null;
-  if (over && !failed) return null;
+  const moving = page.events.some((event) => event.type === 'goTo');
+  if (!offer) return null;
+  const to = page.sendLog;
+  /** This run's log, by its path, for when it can't be copied. */
+  const logFile = typeof offer.log === 'string' ? offer.log : 'the newest file in %LOCALAPPDATA%\\agent-jumpstart\\logs';
 
   const startAgain = async () => {
     setStarting(true);
@@ -50,41 +56,46 @@ export function AfterTheRun({ page, over }) {
   };
 
   const sendLog = async () => {
-    const to = page.sendLog;
     if (!to) return;
     const text = await fetch('log').then((response) => (response.ok ? response.text() : undefined), () => undefined);
     // Copied before the email opens, while this page still has the focus the clipboard needs.
-    const copied = text === undefined ? false : await copy(text);
-    setSent(text === undefined ? 'no log' : copied ? 'copied' : 'not copied');
+    const copied = text !== undefined && (await copy(text));
+    setSent(text === undefined ? 'gone' : copied ? 'copied' : 'not copied');
     window.open(draftTo(to), '_blank', 'noopener');
   };
 
-  const moving = page.events.some((event) => event.type === 'goTo');
+  const email = to && (
+    <a href={draftTo(to)} target="_blank" rel="noopener noreferrer">
+      the email to {to.name}
+    </a>
+  );
   return (
     <div className="again">
       {failed ? (
         <p className="lede">{failed.text}</p>
       ) : (
-        <>
-          <p className="lede small">Start again does what pasting the same line into PowerShell would: it carries on from here, keeps your answers and skips everything that's already done.</p>
-          <div className="actions">
-            <button type="button" className="primary" onClick={startAgain} disabled={starting || moving}>
-              {starting || moving ? 'Starting again' : 'Start again'}
-            </button>
-            {page.sendLog && (
-              <button type="button" className="secondary" onClick={sendLog}>
-                Send the log to {page.sendLog.name}
+        !over && (
+          <>
+            <p className="lede small">Start again does what pasting the same line into PowerShell would: it carries on from here, keeps your answers and skips everything that's already done.</p>
+            <div className="actions">
+              <button type="button" className="primary" onClick={startAgain} disabled={starting || moving}>
+                {starting || moving ? 'Starting again' : 'Start again'}
               </button>
-            )}
-          </div>
-          {refused && <p className="lede small">{refused}</p>}
-          <p className="lede small" role="status">
-            {sent === 'copied' && `Your log is copied. In the email that has opened, paste it where it says (Ctrl+V), then send it to ${page.sendLog?.name}.`}
-            {sent === 'not copied' && "Your log couldn't be copied from here. Attach it to the email that has opened instead: it's the newest file in %LOCALAPPDATA%\\agent-jumpstart\\logs."}
-            {sent === 'no log' && "There's no log to send yet. The email has opened anyway: say what went wrong in it."}
-          </p>
-        </>
+              {to && (
+                <button type="button" className="secondary" onClick={sendLog}>
+                  Send the log to {to.name}
+                </button>
+              )}
+            </div>
+          </>
+        )
       )}
+      {refused && <p className="lede small">{refused}</p>}
+      <p className="lede small" role="status">
+        {sent === 'copied' && <>Your log is copied. Paste it (Ctrl+V) where it says in {email}, then send it. If the email didn't open, open {email} here.</>}
+        {sent === 'not copied' && <>Your log couldn't be copied from here. Attach it to {email} instead: it's {logFile}.</>}
+        {sent === 'gone' && <>The Installer has gone, so your log couldn't be copied from here. Attach it to {email} instead: it's {logFile}.</>}
+      </p>
     </div>
   );
 }

@@ -76,6 +76,7 @@
  * @typedef {object} Links
  * @property {string} [setupPage] The profile's setup page, which the person came from.
  * @property {string} [shareLogLine] The line that copies the newest installer log, for asking for help.
+ * @property {{ name: string, email: string }} [sendLog] Who the log goes to, for Send the log.
  */
 
 /**

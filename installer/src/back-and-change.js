@@ -57,6 +57,8 @@ export function backAndChange(send) {
     close() {
       open = false;
       replay = [];
+      // What the stop shows is new, even partway through answers being given again.
+      quiet = false;
     },
     /**
      * Where in this pass the question the page calls `to` was answered, if it may be gone back

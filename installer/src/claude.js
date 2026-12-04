@@ -245,7 +245,7 @@ function onThePage(name, program, { machine, frontEnd }, say) {
             env: authLogin.env,
             watch(printed) {
               const link = pasteLinkIn(printed);
-              if (showing || link === undefined) return;
+              if (showing || noLink || link === undefined) return;
               showing = true;
               linkShown();
               show({ link: { url: link, label: 'If no tab opens, use this link' }, codeBox: checkCode });
@@ -253,14 +253,21 @@ function onThePage(name, program, { machine, frontEnd }, say) {
           });
           // Claude prints its link at once. None by now means its output can't be read (its
           // wording has changed before), and the page would show nothing to sign in with: its
-          // own window shows the link, however it's worded.
-          machine.waitFor(Promise.race([shown, running]), noLinkWithin).then((came) => {
+          // own window shows the link, however it's worded. Settled either way, so a stop (which
+          // rejects the run) isn't left unhandled here.
+          const settled = running.then(
+            () => undefined,
+            () => undefined,
+          );
+          machine.waitFor(Promise.race([shown, settled]), noLinkWithin).then((came) => {
             if (came || showing) return;
             noLink = true;
             end();
           });
           return running;
         });
+        // One that signed in just as it was ended needs no window.
+        if (noLink && ran.code === 0) return ran;
         if (noLink) {
           listenerBlocked = true;
           for (const line of withoutWhatWasTyped(ran.output)) say(`sign-in said: ${line}`);
@@ -320,10 +327,11 @@ function pasteLinkIn(printed) {
 
 /**
  * How long Claude's sign-in on the page may go without a link the page can show, before it's
- * ended and run in a window of its own. Claude prints its link at once; this is long enough that
- * a sign-in in the tab Claude opened by itself has usually finished first.
+ * ended and run in a window of its own. Claude prints its link at once, but it also opens its
+ * sign-in in a tab by itself, which ending it would break: this is long enough for a sign-in there,
+ * with single sign-on and a second factor, to have finished first.
  */
-const noLinkWithin = 60_000;
+const noLinkWithin = 3 * 60_000;
 
 /**
  * The outcome of a step of Claude Code's own route: installed, or why not, and whether it failed

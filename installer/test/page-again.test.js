@@ -4,7 +4,7 @@
 // offers neither, and closes as it always has.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fakeMachine, makeHome, stateFolder } from './harness.js';
 import { addressFile, runOnPage } from './page-harness.js';
@@ -75,7 +75,32 @@ test('after Stop, the run offers Start again, gives up the lock, serves its log,
   const [oldest] = (await readdir(logs)).sort();
   const first = await readFile(join(logs, oldest), 'utf8');
   assert.match(first, /Installer page: Start again was pressed/);
-  assert.match(first, /Installer page: a new Installer started, at http:\/\/127\.0\.0\.1:/);
+  assert.match(first, /Installer page: a new Installer started, on 127\.0\.0\.1 port \d+\n/);
+  assert.equal(first.includes(new URL(goTo.address).pathname), false, "the new page's secret isn't in the log, which is sent on");
+});
+
+test('Start again, pressed once the line has been pasted again, moves the page to that Installer instead of starting another', async (t) => {
+  const where = await makeHome(t, {});
+  await fakeMachine(where.home).setWaiting({ again: 30_000 });
+  const run = await runOnPage(where, 'york');
+  t.after(run.kill);
+  const page = run.connect();
+  await page.next((event) => event.type === 'question');
+  await run.stop();
+  await page.next((event) => event.type === 'again');
+  // Another Installer has the lock now: this test's own process stands in for it, being running.
+  const theirs = 'http://127.0.0.1:1/another-installer/';
+  await writeFile(addressFile(where.home), `${theirs}\n${process.pid}\n`);
+
+  const pressed = await run.request(`${run.url.pathname}again`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: run.url.origin }, body: '{}' });
+  assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
+  const goTo = await page.next((event) => event.type === 'goTo');
+  await page.seen(page.events.at(-1)?.id ?? 0);
+  await run.ended;
+
+  assert.equal(goTo.address, theirs);
+  assert.deepEqual(await lockOf(where.home), { address: theirs, pid: process.pid }, "the other Installer's lock is left as it is");
+  assert.equal((await readdir(join(stateFolder(where.home), 'logs'))).length, 1, 'no other Installer was started');
 });
 
 test('a page that closes and comes back while the run offers Start again is offered it again', async (t) => {

@@ -3,7 +3,8 @@
 // pace; the run waits only for answers.
 //
 // The events, each with `type` (and an `id` the server numbers them by, from 1):
-//   start    { title, setupPage?, shareLogLine? }   the profile's setup page and share-log line
+//   start    { title, setupPage?, shareLogLine?, sendLog? }   the profile's setup page and share-log
+//                                            line, and who Send the log goes to: { name, email }
 //   step     { text }
 //   busy     { message }                     something slow under way; its id is the busy's id
 //   progress { busy, received, total? }     how far it has got (bytes), a few times a second at most
@@ -43,18 +44,21 @@
 //                                            waited on any more, but for the busy `after`, if
 //                                            given, which the run finishes first; then the stop
 //                                            screen follows
-//   again    {}                              the run is over, without everything working, and the
+//   again    { log? }                        the run is over, without everything working, and the
 //                                            Installer stays while a page is open, to start again
-//                                            when Start again is pressed (POST again)
-//   goTo     { address }                     a new Installer has started: the page moves to its
-//                                            address
+//                                            when Start again is pressed (POST again); `log`: the
+//                                            log's path, for Send the log to name
+//   goTo     { address }                     a new Installer has started (or another was already
+//                                            running): the page moves to its address
 //   againFailed { text }                    the new Installer couldn't be started, and why
 //
 // Starting again: a run that ends without everything working (a stop, a failure, a step that
 // didn't work, or an end the person chose) gives up the lock, says `again`, and waits while a
 // page is open (a page gone for a minute, or the machine's `staysForAgain`, ends the wait). Start
-// again starts a new Installer, as the pasted line would, and the page moves to it. The log is
-// served to the page as it is (GET log), for Send the log.
+// again starts a new Installer, as the pasted line would, and the page moves to it; if another is
+// running by then (the line pasted again), the page moves to that one instead. Not offered while
+// a step left to finish after a stop may still be installing. The log is served to the page as it
+// is (GET log), for Send the log.
 //
 // Stopping: Stop on the page throws `Stop('Stopped at your request.')` from whichever call the
 // run is waiting on (a question; a program on the screen, such as a sign-in, which is ended), or
@@ -166,7 +170,7 @@ function codeBoxCheck(codeBox, input) {
  * close the window. `connected` resolves once it's written, and rejects if it can't be.
  * @param {{ addressFile: string, connectedFile: string, page?: string }} options `page`: the built
  *   page's folder, for tests
- * @returns {Promise<import('./front-end.js').FrontEnd & { address: string, connected: Promise<void>, use: (tools: { waitFor: WaitFor, say: (line: string) => void, logPath?: string, staysForAgain?: number }) => void, offerAgain: (startAnother: () => Promise<string>) => Promise<void> }>}
+ * @returns {Promise<import('./front-end.js').FrontEnd & { address: string, connected: Promise<void>, use: (tools: { waitFor: WaitFor, say: (line: string) => void, logPath?: string, staysForAgain?: number }) => void, offerAgain: (startAnother: () => Promise<{ address: string, already: boolean }>) => Promise<void> }>}
  *   `use` gives it the machine's clock, which counts the wait for a page to come back, a way to
  *   log, the log's path, for Send the log, and how long to stay for Start again, once `main` has
  *   them. `offerAgain` is for a run that's over without everything working: it waits for Start
@@ -194,6 +198,8 @@ export async function openInstallerPage({ addressFile, connectedFile, page }) {
   let staysForAgain = 0;
   /** Presses Start again, while it's offered. @type {(() => void) | undefined} */
   let pressAgain;
+  /** Whether a step that installs something was left to finish by itself after a stop: it may still be changing things. */
+  let leftToFinish = false;
   /** Why the run is stopping, once it is: every call that waits throws it from then on. @type {Stop | undefined} */
   let stopped;
   /** @type {(error: Stop) => void} */
@@ -292,7 +298,11 @@ export async function openInstallerPage({ addressFile, connectedFile, page }) {
   // mustn't remove the new one's as it closes.
   /** @type {Promise<void> | undefined} */
   let released;
-  const lock = { release: () => (released ??= held.release()) };
+  const lock = {
+    // One that can't be removed (the Bootstrap reading it just then) is left for the Bootstrap,
+    // which removes a lock whose Installer has gone: the run still closes as it should.
+    release: () => (released ??= held.release().catch((error) => say(`the lock couldn't be removed: ${error instanceof Error ? error.message : String(error)}`))),
+  };
   // For the first page only: the Bootstrap waits for it once, and knows a page has connected only
   // from it, so a page counts as connected only once it's written.
   let connectedWritten = Promise.resolve();
@@ -423,18 +433,23 @@ export async function openInstallerPage({ addressFile, connectedFile, page }) {
     },
     async offerAgain(startAnother) {
       over = true;
-      // The run is over: a pasted line may start another now, as may Start again.
-      await lock.release();
       // No time to stay for it (the fake machine's, unless a test gives some): it isn't offered.
-      if (staysForAgain <= 0) return;
+      // Nor while a step left to finish after a stop may still be installing: another Installer
+      // mustn't start under it, so the run ends, as it always did.
+      if (staysForAgain <= 0 || leftToFinish) return;
+      // The run is over, once what a stop ended has gone: a pasted line may start another now,
+      // as may Start again.
+      await Promise.all(ending);
+      await lock.release();
       /** @type {Promise<void>} */
       const pressed = new Promise((resolve) => (pressAgain = () => resolve()));
-      server.send({ type: 'again' });
+      server.send({ type: 'again', ...(logPath === undefined ? {} : { log: logPath }) });
       const until = performance.now() + staysForAgain;
       /** Real time, as a page's coming and going is. @param {Promise<unknown>} happens @param {number} ms */
       const within = (happens, ms) =>
         new Promise((resolve) => {
-          const timer = setTimeout(() => resolve(false), Math.max(ms, 0));
+          // Unref'd: a wait that's lost the race mustn't keep the Installer running.
+          const timer = setTimeout(() => resolve(false), Math.max(ms, 0)).unref();
           happens.then(() => {
             clearTimeout(timer);
             resolve(true);
@@ -457,8 +472,10 @@ export async function openInstallerPage({ addressFile, connectedFile, page }) {
       if (!wanted) return;
       say('Start again was pressed');
       try {
-        const address = await startAnother();
-        say(`a new Installer started, at ${address}`);
+        const { address, already } = await startAnother();
+        // Its port only: the secret in its address isn't for a log that's sent on.
+        const port = new URL(address).port;
+        say(already ? `another Installer was already running, on 127.0.0.1 port ${port}, so the page moves to it` : `a new Installer started, on 127.0.0.1 port ${port}`);
         server.send({ type: 'goTo', address });
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
@@ -510,6 +527,7 @@ export async function openInstallerPage({ addressFile, connectedFile, page }) {
           );
           if (await waitFor(settled, finishWithin)) return running;
           say(`the step wasn't done within ${minutes} minutes of the stop, so it's left to finish by itself: ${message}`);
+          leftToFinish = true;
           throw why;
         });
         result = await Promise.race([running, givenUp]);

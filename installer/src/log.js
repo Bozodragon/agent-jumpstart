@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -30,10 +30,22 @@ const localTime = (when, separator = ':') =>
 export function openLog(folder, { debug = false, now = new Date() } = {}) {
   mkdirSync(folder, { recursive: true });
   // A run started in the same second as another (Start again can be that quick) gets a log of its
-  // own, named to sort after the other's, as share-log.ps1 takes the last by name as the newest.
+  // own, named with a letter after the time (b, c, ...), which sorts after the other's in every
+  // PowerShell, as share-log.ps1 takes the last by name as the newest. The name is claimed by
+  // creating the file, so two runs can't both take it.
   const stem = `install-${localDate(now)}-${localTime(now, '')}`;
-  let path = join(folder, `${stem}.log`);
-  for (let count = 2; existsSync(path); count++) path = join(folder, `${stem}_${count}.log`);
+  const named = (/** @type {number} */ count) => join(folder, `${stem}${count === 0 ? '' : String.fromCharCode(97 + count)}.log`);
+  let count = 0;
+  let path = named(count);
+  for (;;) {
+    try {
+      closeSync(openSync(path, 'wx'));
+      break;
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST' || count >= 25) throw error;
+      path = named(++count);
+    }
+  }
   /** @param {string[]} lines */
   const append = (lines) => {
     const when = localTime(new Date());
