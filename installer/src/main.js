@@ -501,7 +501,7 @@ async function main() {
     for (const each of atEnd) await each().catch((error) => log.write(`Tidying up once the run was over failed: ${messageOf(error)}`));
     if (options.debug) await logUserPath(machine, log, 'after');
     // Rather than send the person back to PowerShell to paste the line again, the page offers to.
-    if (page && !allDone) await page.offerAgain(() => startAnother(places.pageAddress));
+    if (page && !allDone) await page.offerAgain(() => startAnother(places.pageAddress, (line) => log.write(line)));
     await frontEnd.close();
   }
 }
@@ -541,7 +541,7 @@ async function openFrontEnd(options, places) {
   }
 }
 
-/** How long a new Installer, started by Start again, has to write its page's address. */
+/** How long a new Installer, started by Start again, has to write its page's address, PowerShell's start included. */
 const anotherStartsWithin = 30_000;
 
 /**
@@ -553,30 +553,54 @@ const anotherStartsWithin = 30_000;
  * Node's job lets PowerShell's children break away, so the new Installer outlives this one.
  * Node, the arguments (each quoted, as Start-Process joins them with spaces) and the folder are
  * passed in environment variables, so nothing in them needs PowerShell's quoting, and they're
- * cleared before the new Installer starts. It prints the new Installer's process id.
+ * cleared before the new Installer starts; the folder's wildcard characters are escaped, as
+ * -WorkingDirectory reads them as a pattern. A failure stops it, with a code other than 0. It
+ * prints the new Installer's process id. Only cmdlets and $env, as Constrained Language Mode allows.
  */
 const startHidden = [
-  '$node = $env:JUMPSTART_NODE; $arguments = $env:JUMPSTART_ARGUMENTS; $folder = $env:JUMPSTART_FOLDER',
+  "$ErrorActionPreference = 'Stop'",
+  '$node = $env:JUMPSTART_NODE; $arguments = $env:JUMPSTART_ARGUMENTS; $folder = $env:JUMPSTART_FOLDER -replace \'([\\[\\]*?`])\', \'`$1\'',
   'Remove-Item Env:JUMPSTART_NODE, Env:JUMPSTART_ARGUMENTS, Env:JUMPSTART_FOLDER',
   '$started = Start-Process -FilePath $node -ArgumentList $arguments -WorkingDirectory $folder -WindowStyle Hidden -PassThru',
   '$started.Id',
 ].join('; ');
 
 /**
+ * One argument as Windows reads it back (CommandLineToArgvW): in quotes, with any backslashes at
+ * its end doubled, so they don't escape the closing quote.
+ * @param {string} arg
+ */
+const quoted = (arg) => `"${arg.replace(/(\\+)$/, '$1$1')}"`;
+
+/**
+ * Whether an Installer's page answers at this address: a lock whose process id has been taken
+ * by another program since its Installer ended doesn't.
+ * @param {string} address
+ */
+const answers = (address) =>
+  fetch(address, { signal: AbortSignal.timeout(2_000) }).then(
+    (response) => response.ok,
+    () => false,
+  );
+
+/**
  * Starts a new Installer, as the pasted line does: this one's Node and flags, out of sight, left
  * running once this one exits. If another Installer holds the lock by then (the line was pasted
- * again), none is started, and that one's page is where the page goes. Resolves with the page's
- * address once the new Installer has written it to the lock (whose second line is its process
- * id); rejects if it ends first, or takes too long, and then ends it.
- * @param {string} addressFile
+ * again) and its page answers, none is started, and that one's page is where the page goes.
+ * Resolves with the page's address once the new Installer has written it to the lock (whose
+ * second line is its process id); rejects if PowerShell can't start it, or it ends first, or it
+ * isn't ready within `anotherStartsWithin`, and then ends what it started.
+ * @param {string} addressFile @param {(line: string) => void} say for the log
  * @returns {Promise<{ address: string, already: boolean }>}
  */
-async function startAnother(addressFile) {
+async function startAnother(addressFile, say) {
   const other = await lockHolder(addressFile);
   if (other && other.pid !== process.pid) {
-    if (other.address) return { address: other.address, already: true };
-    throw new Error('another Installer is already running in PowerShell');
+    if (!other.address) throw new Error('another Installer is already running in PowerShell');
+    if (await answers(other.address)) return { address: other.address, already: true };
+    say(`the lock names process ${other.pid}, but its page doesn't answer, so the lock is taken for one left behind`);
   }
+  const until = performance.now() + anotherStartsWithin;
   const args = [...process.execArgv, ...process.argv.slice(1)];
   /** @type {number} */
   const pid = await new Promise((resolve, reject) => {
@@ -590,26 +614,38 @@ async function startAnother(addressFile) {
       });
       return;
     }
-    if (args.some((arg) => arg.includes('"'))) return reject(new Error('its arguments have a quote in them'));
+    if (args.some((arg) => /["\r\n]/.test(arg))) return reject(new Error('its arguments have a quote or a line break in them'));
     const env = {
       ...process.env,
       JUMPSTART_NODE: process.execPath,
-      JUMPSTART_ARGUMENTS: args.map((arg) => `"${arg}"`).join(' '),
+      JUMPSTART_ARGUMENTS: args.map(quoted).join(' '),
       JUMPSTART_FOLDER: process.cwd(),
     };
     const powershell = system32(join('WindowsPowerShell', 'v1.0', 'powershell.exe'));
-    const starter = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', startHidden], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    say(`Start again: ${powershell} starts ${process.execPath} ${env.JUMPSTART_ARGUMENTS}, hidden, with Start-Process`);
+    const starter = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', startHidden], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // PowerShell itself can hang (a policy's transcript, a scan): it has the same time as the rest.
+    const timer = setTimeout(() => {
+      starter.kill();
+      reject(new Error(`PowerShell didn't start it within ${anotherStartsWithin / 1000} seconds`));
+    }, anotherStartsWithin);
     let printed = '';
+    let complained = '';
     starter.stdout.setEncoding('utf8').on('data', (text) => (printed += text));
-    starter.stderr.setEncoding('utf8').on('data', (text) => (printed += text));
-    starter.once('error', reject);
+    starter.stderr.setEncoding('utf8').on('data', (text) => (complained += text));
+    starter.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     starter.once('close', (code) => {
+      clearTimeout(timer);
+      // The process id is the last thing it prints, and only on its output.
       const id = Number(printed.trim().split(/\r?\n/).at(-1));
+      say(`Start again: PowerShell finished with code ${code}${complained.trim() ? `, saying: ${complained.trim()}` : ''}`);
       if (code === 0 && Number.isInteger(id) && id > 0) resolve(id);
-      else reject(new Error(`PowerShell couldn't start it (code ${code}): ${printed.trim() || 'it said nothing'}`));
+      else reject(new Error(`PowerShell couldn't start it (code ${code})`));
     });
   });
-  const until = performance.now() + anotherStartsWithin;
   while (performance.now() < until) {
     const holder = await lockHolder(addressFile);
     if (holder && holder.pid === pid && holder.address) return { address: holder.address, already: false };

@@ -42,8 +42,9 @@ export function openLog(folder, { debug = false, now = new Date() } = {}) {
       closeSync(openSync(path, 'wx'));
       break;
     } catch (error) {
-      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST' || count >= 25) throw error;
-      path = named(++count);
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error;
+      // Past z, which no person's runs reach in one second, the process id makes it its own.
+      path = ++count < 26 ? named(count) : join(folder, `${stem}z${process.pid}-${count}.log`);
     }
   }
   /** @param {string[]} lines */

@@ -36,7 +36,7 @@ function draftTo({ name, email }) {
 export function AfterTheRun({ page, over }) {
   const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState(/** @type {string | undefined} */ (undefined));
-  const [sent, setSent] = useState(/** @type {'copied' | 'not copied' | 'gone' | undefined} */ (undefined));
+  const [sent, setSent] = useState(/** @type {'copied' | 'not copied' | 'no log' | 'gone' | undefined} */ (undefined));
   const offer = page.events.find((event) => event.type === 'again');
   const failed = page.events.find((event) => event.type === 'againFailed');
   const moving = page.events.some((event) => event.type === 'goTo');
@@ -57,10 +57,17 @@ export function AfterTheRun({ page, over }) {
 
   const sendLog = async () => {
     if (!to) return;
-    const text = await fetch('log').then((response) => (response.ok ? response.text() : undefined), () => undefined);
+    /** The log, or why there's none: the Installer has no log to give, or has gone. @type {string | 'no log' | 'gone'} */
+    let text;
+    try {
+      const response = await fetch('log');
+      text = response.ok ? await response.text() : 'no log';
+    } catch {
+      text = 'gone';
+    }
+    if (text === 'no log' || text === 'gone') setSent(text);
     // Copied before the email opens, while this page still has the focus the clipboard needs.
-    const copied = text !== undefined && (await copy(text));
-    setSent(text === undefined ? 'gone' : copied ? 'copied' : 'not copied');
+    else setSent((await copy(text)) ? 'copied' : 'not copied');
     window.open(draftTo(to), '_blank', 'noopener');
   };
 
@@ -69,10 +76,18 @@ export function AfterTheRun({ page, over }) {
       the email to {to.name}
     </a>
   );
+  if (over && !failed && !refused && !sent) return null;
   return (
     <div className="again">
       {failed ? (
-        <p className="lede">{failed.text}</p>
+        <>
+          <p className="lede">{failed.text}</p>
+          {to && !sent && (
+            <p className="lede small">
+              If you need help, attach your log to {email}: it's {logFile}.
+            </p>
+          )}
+        </>
       ) : (
         !over && (
           <>
@@ -94,6 +109,7 @@ export function AfterTheRun({ page, over }) {
       <p className="lede small" role="status">
         {sent === 'copied' && <>Your log is copied. Paste it (Ctrl+V) where it says in {email}, then send it. If the email didn't open, open {email} here.</>}
         {sent === 'not copied' && <>Your log couldn't be copied from here. Attach it to {email} instead: it's {logFile}.</>}
+        {sent === 'no log' && <>The Installer couldn't read your log just now. Attach it to {email} instead: it's {logFile}.</>}
         {sent === 'gone' && <>The Installer has gone, so your log couldn't be copied from here. Attach it to {email} instead: it's {logFile}.</>}
       </p>
     </div>

@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fakeMachine, makeHome, stateFolder } from './harness.js';
 import { addressFile, runOnPage } from './page-harness.js';
@@ -31,6 +32,11 @@ test('after Stop, the run offers Start again, gives up the lock, serves its log,
   await fakeMachine(where.home).setWaiting({ again: 30_000 });
   const run = await runOnPage(where, 'york');
   t.after(run.kill);
+  // Whatever Installer holds the lock at the end, other than this run, is the one Start again started.
+  t.after(async () => {
+    const { pid } = await lockOf(where.home);
+    if (pid && pid !== run.pid) endIt(pid);
+  });
   const page = run.connect();
   await page.next((event) => event.type === 'question');
   const early = await run.request(`${run.url.pathname}again`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: run.url.origin }, body: '{}' });
@@ -51,7 +57,6 @@ test('after Stop, the run offers Start again, gives up the lock, serves its log,
   assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
   const goTo = await page.next((event) => event.type === 'goTo');
   const lock = await lockOf(where.home);
-  t.after(() => endIt(lock.pid));
   assert.equal(goTo.address, lock.address, "the page is sent to the new Installer's address, which its lock holds");
   assert.notEqual(lock.pid, run.pid, 'by a new Installer');
   await page.seen(page.events.at(-1)?.id ?? 0);
@@ -88,8 +93,12 @@ test('Start again, pressed once the line has been pasted again, moves the page t
   await page.next((event) => event.type === 'question');
   await run.stop();
   await page.next((event) => event.type === 'again');
-  // Another Installer has the lock now: this test's own process stands in for it, being running.
-  const theirs = 'http://127.0.0.1:1/another-installer/';
+  // Another Installer has the lock now, and its page answers: this test's own process and a
+  // server of its own stand in for it.
+  const other = createServer((_, response) => response.end('its page'));
+  await new Promise((resolve) => other.listen(0, '127.0.0.1', () => resolve(undefined)));
+  t.after(() => other.close());
+  const theirs = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (other.address()).port}/another-installer/`;
   await writeFile(addressFile(where.home), `${theirs}\n${process.pid}\n`);
 
   const pressed = await run.request(`${run.url.pathname}again`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: run.url.origin }, body: '{}' });

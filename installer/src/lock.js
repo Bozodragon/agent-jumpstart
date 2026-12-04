@@ -32,14 +32,18 @@ export async function lockHolder(file) {
   return Number.isInteger(pid) && pid > 0 && running(pid) ? { address, pid } : undefined;
 }
 
-/** Whether a process is still running. @param {number} pid */
+/**
+ * Whether a process of this person's is still running. One that can't be signalled (EPERM) is
+ * another user's or an elevated one, which an Installer, started as the person, never is: its
+ * process id has been taken since by something else.
+ * @param {number} pid
+ */
 export function running(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (error) {
-    // Someone else's process, which can't be signalled, is still running.
-    return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM';
+  } catch {
+    return false;
   }
 }
 
