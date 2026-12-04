@@ -54,6 +54,9 @@
 //   <home>/fake-machine/machine-path.json written by a test: the machine-wide PATH, a list of
 //                                         folders. The real one is read from the registry.
 //   <home>/fake-machine/waiting.json      written by a test: time, which the fake only counts.
+//                                         { "again": ms } is how long, in real time, a page run
+//                                         that ended without everything working stays to offer
+//                                         Start again (none if not written).
 //                                         { "patience": ms } is how long the installer may wait
 //                                         for something (none if not written), and "appears":
 //                                         [{ "after": ms, "folders": [...] }] makes folders,
@@ -147,6 +150,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
  * @property {number} patience How long, in milliseconds, to wait for what happens after a
  *   program has returned, such as an app it started opening. None for the fake, which does
  *   everything a program does before the run returns, unless a test gives it some.
+ * @property {number} staysForAgain How long, in real milliseconds, a page run that ended without
+ *   everything working stays, offering Start again, while a page is open. None for the fake,
+ *   unless a test gives it some (waiting.json's `again`).
  * @property {(ms: number) => Promise<void>} wait Waits this long. The fake only counts it.
  * @property {(happens: Promise<unknown>, ms: number) => Promise<boolean>} waitFor Waits for
  *   something from outside the Installer, such as a page connecting, for at most this long, and
@@ -406,7 +412,7 @@ function fakeMachine(folder, home, screen) {
   /** @returns {Promise<PathSources>} */
   const pathSources = async () => ({ machinePath: await read('machine-path.json', []), userPath: splitPath((await environment()).Path ?? '') });
   // Read once, when the run starts: patience is a number, not a promise.
-  /** @type {{ patience?: number, appears?: { after: number, folders: string[] }[], outside?: number }} */
+  /** @type {{ patience?: number, appears?: { after: number, folders: string[] }[], outside?: number, again?: number }} */
   const waiting = existsSync(join(folder, 'waiting.json')) ? JSON.parse(readFileSync(join(folder, 'waiting.json'), 'utf8')) : {};
   let waited = 0;
   /**
@@ -460,6 +466,7 @@ function fakeMachine(folder, home, screen) {
   return {
     machine: {
       patience: waiting.patience ?? 0,
+      staysForAgain: waiting.again ?? 0,
       wait,
       // A test standing in for the outside (a page) acts in real time, so it's given some before
       // the wait is counted out.
@@ -758,6 +765,7 @@ function realMachine(loggedRun, screen) {
         process.env[name] = value;
       },
       patience: 120_000,
+      staysForAgain: 2 * 60 * 60_000,
       wait: (ms) => sleep(ms),
       waitFor: withinRealTime,
       openPage: (url) => leave(system32('rundll32.exe'), ['url.dll,FileProtocolHandler', url]),

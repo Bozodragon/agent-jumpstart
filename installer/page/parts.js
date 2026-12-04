@@ -154,7 +154,7 @@ export function Words({ text, className = 'lede' }) {
  * secure, so the clipboard is there; the older way is kept for a browser that says no.
  * @param {string} text
  */
-async function copy(text) {
+export async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;

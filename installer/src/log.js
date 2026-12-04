@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -29,7 +29,24 @@ const localTime = (when, separator = ':') =>
  */
 export function openLog(folder, { debug = false, now = new Date() } = {}) {
   mkdirSync(folder, { recursive: true });
-  const path = join(folder, `install-${localDate(now)}-${localTime(now, '')}.log`);
+  // A run started in the same second as another (Start again can be that quick) gets a log of its
+  // own, named with a letter after the time (b, c, ...), which sorts after the other's in every
+  // PowerShell, as share-log.ps1 takes the last by name as the newest. The name is claimed by
+  // creating the file, so two runs can't both take it.
+  const stem = `install-${localDate(now)}-${localTime(now, '')}`;
+  const named = (/** @type {number} */ count) => join(folder, `${stem}${count === 0 ? '' : String.fromCharCode(97 + count)}.log`);
+  let count = 0;
+  let path = named(count);
+  for (;;) {
+    try {
+      closeSync(openSync(path, 'wx'));
+      break;
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error;
+      // Past z, which no person's runs reach in one second, the process id makes it its own.
+      path = ++count < 26 ? named(count) : join(folder, `${stem}z${process.pid}-${count}.log`);
+    }
+  }
   /** @param {string[]} lines */
   const append = (lines) => {
     const when = localTime(new Date());

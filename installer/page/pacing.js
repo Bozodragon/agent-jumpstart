@@ -79,6 +79,7 @@
  * @property {string} title
  * @property {string} [setupPage]
  * @property {string} [shareLogLine]
+ * @property {{ name: string, email: string }} [sendLog] Who the log goes to, for Send the log.
  * @property {Screen[]} screens
  * @property {Record<number, number>} shown When each screen (by key) first came on screen.
  * @property {number[]} continued The screens the person pressed Continue on.
@@ -155,7 +156,7 @@ export function reduce(page, action) {
       if (event.id <= page.last) return settle(page, now);
       const events = [...page.events, event];
       const times = { ...page.times, [event.id]: event.id <= page.before ? -Infinity : now };
-      const started = event.type === 'start' ? { title: event.title, setupPage: event.setupPage, shareLogLine: event.shareLogLine } : {};
+      const started = event.type === 'start' ? { title: event.title, setupPage: event.setupPage, shareLogLine: event.shareLogLine, sendLog: event.sendLog } : {};
       return settle({ ...page, ...started, events, times, last: event.id, screens: screensOf(events) }, now);
     }
     case 'continue':

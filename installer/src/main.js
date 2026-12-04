@@ -21,8 +21,10 @@
 //
 // A fourth, for tests only, which the bootstrap never passes:
 //   --profiles <folder>   take profiles from this folder instead of the repo's
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { openLog } from './log.js';
 import { endAfterSkipped, setUpClaude } from './claude.js';
@@ -32,7 +34,7 @@ import { setUpExtraTools } from './extra-tools.js';
 import { setUpGitHub, signedInBefore } from './github.js';
 import { loadManifest, toolEntry } from './manifest.js';
 import { findPlaces } from './places.js';
-import { openMachine } from './machine.js';
+import { openMachine, system32 } from './machine.js';
 import { autoMemoryInUse, switchOffAutoMemory } from './memory.js';
 import { fullSkillsSizes, loadProfile, withFullSkills, withTeam } from './profile.js';
 import { logProxySetting } from './proxy.js';
@@ -44,7 +46,7 @@ import { installTools, isRecord } from './tools.js';
 import { openTerminal } from './terminal.js';
 import { inWordsOrNone } from './text.js';
 import { openInstallerPage } from './installer-page.js';
-import { holdLock } from './lock.js';
+import { holdLock, lockHolder, running } from './lock.js';
 import { setWindowTitle } from './window.js';
 import { addToT3, createWorkspaces } from './workspaces.js';
 
@@ -216,7 +218,7 @@ async function main() {
   if (options.profiles) log.write(`Profiles from: ${options.profiles}`);
   const machine = openMachine(places, log, frontEnd.screen);
   // A page closed partway is waited for at the next question by the machine's clock, as above.
-  page?.use({ waitFor: machine.waitFor, say: (line) => log.write(`Installer page: ${line}`) });
+  page?.use({ waitFor: machine.waitFor, say: (line) => log.write(`Installer page: ${line}`), logPath: log.path, staysForAgain: machine.staysForAgain });
   // Nothing happens until a page is there to show it. With none, the run stops before it has run
   // or changed anything, and the Bootstrap, seeing it end with no page, runs it in the window.
   /** Why no page can be counted on, if none can: the Bootstrap knows of one only from the connected file. @type {string | undefined} */
@@ -258,6 +260,8 @@ async function main() {
     recordDone(rows);
     note(ending, rows, step);
   };
+  /** Whether the run got to its ending with every step working: only then isn't Start again offered. */
+  let allDone = false;
 
   try {
     const offered = await loadProfile(options.profile, options.profiles);
@@ -265,7 +269,11 @@ async function main() {
     const unattended = answers !== undefined;
 
     // The setup page isn't opened: the person has just pasted its line into this window.
-    frontEnd.start(`Agent Jumpstart · ${offered.name}`, { setupPage: offered.page, shareLogLine: offered.shareLogLine });
+    frontEnd.start(`Agent Jumpstart · ${offered.name}`, {
+      setupPage: offered.page,
+      shareLogLine: offered.shareLogLine,
+      ...(offered.logGoesTo && offered.logEmail ? { sendLog: { name: offered.logGoesTo, email: offered.logEmail } } : {}),
+    });
 
     // A re-run asks nothing an earlier run already wrote down, unless the person chooses to change it.
     const earlier = await readEarlierSettings(places.settings, offered.id, log);
@@ -458,6 +466,7 @@ async function main() {
     else if (!foundT3 && t3.opened) log.write("Ending: T3 Code isn't opened again: its install just started it");
     else await openT3(foundT3?.channel ?? choices.channel, context);
     showEnding(ending, { top: basename(choices.topWorkspace), t3Installed: t3.installed, tools: named, log, frontEnd });
+    allDone = ending.failed.length === 0 && ending.closing === undefined;
     log.write('Installer finished');
     return 0;
   } catch (error) {
@@ -491,6 +500,8 @@ async function main() {
   } finally {
     for (const each of atEnd) await each().catch((error) => log.write(`Tidying up once the run was over failed: ${messageOf(error)}`));
     if (options.debug) await logUserPath(machine, log, 'after');
+    // Rather than send the person back to PowerShell to paste the line again, the page offers to.
+    if (page && !allDone) await page.offerAgain(() => startAnother(places.pageAddress, (line) => log.write(line)));
     await frontEnd.close();
   }
 }
@@ -528,6 +539,136 @@ async function openFrontEnd(options, places) {
   } catch (error) {
     return { why: `The Installer page couldn't be served, so the Installer stops, for the Bootstrap to run it in the window with --terminal: ${messageOf(error)}` };
   }
+}
+
+/** How long a new Installer, started by Start again, has to write its page's address, PowerShell's start included. */
+const anotherStartsWithin = 30_000;
+
+/**
+ * The command that starts a new Installer out of sight as the Bootstrap does, with
+ * `Start-Process -WindowStyle Hidden`, which gives it a console of its own that nobody sees. The
+ * programs it runs share that console, so none flashes a window. Started `detached`, it would
+ * have no console at all, and each console program it ran would get a window of its own.
+ * PowerShell, here a child of this hidden Installer, shares its console and shows nothing.
+ * Node's job lets PowerShell's children break away, so the new Installer outlives this one.
+ * Node, the arguments (each quoted, as Start-Process joins them with spaces) and the folder are
+ * passed in environment variables, so nothing in them needs PowerShell's quoting, and they're
+ * cleared before the new Installer starts; the folder's wildcard characters are escaped, as
+ * -WorkingDirectory reads them as a pattern. A failure stops it, with a code other than 0. It
+ * prints the new Installer's process id. Only cmdlets and $env, as Constrained Language Mode allows.
+ */
+const startHidden = [
+  "$ErrorActionPreference = 'Stop'",
+  '$node = $env:JUMPSTART_NODE; $arguments = $env:JUMPSTART_ARGUMENTS; $folder = $env:JUMPSTART_FOLDER -replace \'([\\[\\]*?`])\', \'`$1\'',
+  'Remove-Item Env:JUMPSTART_NODE, Env:JUMPSTART_ARGUMENTS, Env:JUMPSTART_FOLDER',
+  '$started = Start-Process -FilePath $node -ArgumentList $arguments -WorkingDirectory $folder -WindowStyle Hidden -PassThru',
+  '$started.Id',
+].join('; ');
+
+/**
+ * One argument as Windows reads it back (CommandLineToArgvW): in quotes, with any backslashes at
+ * its end doubled, so they don't escape the closing quote.
+ * @param {string} arg
+ */
+const quoted = (arg) => `"${arg.replace(/(\\+)$/, '$1$1')}"`;
+
+/**
+ * Whether an Installer's page answers at this address: a lock whose process id has been taken
+ * by another program since its Installer ended doesn't.
+ * @param {string} address
+ */
+const answers = (address) =>
+  fetch(address, { signal: AbortSignal.timeout(2_000) }).then(
+    (response) => response.ok,
+    () => false,
+  );
+
+/**
+ * Starts a new Installer, as the pasted line does: this one's Node and flags, out of sight, left
+ * running once this one exits. If another Installer holds the lock by then (the line was pasted
+ * again) and its page answers, none is started, and that one's page is where the page goes.
+ * Resolves with the page's address once the new Installer has written it to the lock (whose
+ * second line is its process id); rejects if PowerShell can't start it, or it ends first, or it
+ * isn't ready within `anotherStartsWithin`, and then ends what it started.
+ * @param {string} addressFile @param {(line: string) => void} say for the log
+ * @returns {Promise<{ address: string, already: boolean }>}
+ */
+async function startAnother(addressFile, say) {
+  const other = await lockHolder(addressFile);
+  if (other && other.pid !== process.pid) {
+    if (!other.address) throw new Error('another Installer is already running in PowerShell');
+    if (await answers(other.address)) return { address: other.address, already: true };
+    say(`the lock names process ${other.pid}, but its page doesn't answer, so the lock is taken for one left behind`);
+  }
+  const until = performance.now() + anotherStartsWithin;
+  const args = [...process.execArgv, ...process.argv.slice(1)];
+  /** @type {number} */
+  const pid = await new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') {
+      const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        if (child.pid === undefined) reject(new Error('it has no process id'));
+        else resolve(child.pid);
+      });
+      return;
+    }
+    if (args.some((arg) => /["\r\n]/.test(arg))) return reject(new Error('its arguments have a quote or a line break in them'));
+    const env = {
+      ...process.env,
+      JUMPSTART_NODE: process.execPath,
+      JUMPSTART_ARGUMENTS: args.map(quoted).join(' '),
+      JUMPSTART_FOLDER: process.cwd(),
+    };
+    const powershell = system32(join('WindowsPowerShell', 'v1.0', 'powershell.exe'));
+    say(`Start again: ${powershell} starts ${process.execPath} ${env.JUMPSTART_ARGUMENTS}, hidden, with Start-Process`);
+    const starter = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', startHidden], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // PowerShell itself can hang (a policy's transcript, a scan): it has the same time as the rest.
+    const timer = setTimeout(() => {
+      starter.kill();
+      // If it had started it, the new Installer is ended too, so it can't turn up later.
+      const late = Number(printed.trim().split(/\r?\n/).at(-1));
+      if (Number.isInteger(late) && late > 0) {
+        try {
+          process.kill(late);
+        } catch {}
+      }
+      say(`Start again: PowerShell didn't finish in time${told() ? `, saying: ${told()}` : ''}`);
+      reject(new Error(`PowerShell didn't start it within ${anotherStartsWithin / 1000} seconds`));
+    }, anotherStartsWithin);
+    let printed = '';
+    let complained = '';
+    /** What PowerShell printed, both ways, for the log. */
+    const told = () => [printed.trim(), complained.trim()].filter(Boolean).join(' / ');
+    starter.stdout.setEncoding('utf8').on('data', (text) => (printed += text));
+    starter.stderr.setEncoding('utf8').on('data', (text) => (complained += text));
+    starter.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    starter.once('close', (code) => {
+      clearTimeout(timer);
+      // The process id is the last thing it prints, and only on its output.
+      const id = Number(printed.trim().split(/\r?\n/).at(-1));
+      say(`Start again: PowerShell finished with code ${code}${told() ? `, saying: ${told()}` : ''}`);
+      if (code === 0 && Number.isInteger(id) && id > 0) resolve(id);
+      else reject(new Error(`PowerShell couldn't start it (code ${code}${complained.trim() ? `: ${complained.trim().split(/\r?\n/)[0]}` : ''})`));
+    });
+  });
+  // Checked once more after the time is up, so a page that's ready just then isn't ended.
+  for (;;) {
+    const holder = await lockHolder(addressFile);
+    if (holder && holder.pid === pid && holder.address) return { address: holder.address, already: false };
+    if (!running(pid)) throw new Error('it ended before its page was ready');
+    if (performance.now() >= until) break;
+    await sleep(100);
+  }
+  // Ended, so it can't turn up later and get in the way of the line pasted instead.
+  try {
+    process.kill(pid);
+  } catch {}
+  throw new Error(`its page wasn't ready within ${anotherStartsWithin / 1000} seconds`);
 }
 
 /**

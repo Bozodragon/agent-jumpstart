@@ -141,6 +141,8 @@ test('Stop, pressed while a step installs something, waits for it to finish, the
     summary.rows.some((/** @type {[string, string]} */ [label, value]) => label === 'Skills' && value === `Installed ${line}`),
     JSON.stringify(summary.rows),
   );
+  // The closing event can arrive just after the run has ended: read to the stream's end first.
+  await page.reading;
   assert.ok(page.over);
   const log = await readOnlyLog(where.home);
   assert.match(log.text, /Installer page: Stop was pressed/);

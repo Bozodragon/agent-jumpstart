@@ -18,7 +18,8 @@ import { opened, split } from './words.js';
 /**
  * What the screens can do: answer the run's open question, go back to the question before it
  * (`goBack`, while there's one to go back to), or say the person has read a notice.
- * @typedef {{ answer: (question: number, value: unknown) => Promise<void>, goBack?: () => Promise<boolean>, carryOn: (screen: number) => void, shareLogLine?: string }} Actions
+ * @typedef {{ answer: (question: number, value: unknown) => Promise<void>, goBack?: () => Promise<boolean>, carryOn: (screen: number) => void, shareLogLine?: string, after?: import('react').ReactNode }} Actions
+ *   `after`: what a run that's over offers (Start again, Send the log), under its last screen
  */
 
 /**
@@ -109,9 +110,9 @@ export function Screen({ shown, actions }) {
     case 'signIn':
       return <SignIn screen={shown} actions={actions} />;
     case 'ending':
-      return <Ending screen={shown} />;
+      return <Ending screen={shown} offers={actions.after} />;
     case 'problem':
-      return <Stopped screen={shown} shareLogLine={actions.shareLogLine} />;
+      return <Stopped screen={shown} shareLogLine={actions.shareLogLine} offers={actions.after} />;
     case 'between':
       return (
         <>
@@ -565,9 +566,9 @@ function Form({ question, refused, sending, onAnswer, onBack }) {
 /**
  * The ending, the one screen with everything at once: how it went, what to do next, and the
  * checklist. It stays, and its links keep working once the Installer has gone.
- * @param {{ screen: import('./pacing.js').EndScreen }} props
+ * @param {{ screen: import('./pacing.js').EndScreen, offers?: import('react').ReactNode }} props
  */
-function Ending({ screen }) {
+function Ending({ screen, offers }) {
   const { closing, problems, next, lines, log, summaries } = screen;
   // The closing's first sentence is the heading; the rest of it, and any line after, goes under it.
   const [first = '', ...after] = (closing ?? '').split('\n');
@@ -615,6 +616,7 @@ function Ending({ screen }) {
             <Path path={log} />
           </p>
         )}
+        {offers}
       </div>
       <div className="ending-side">
         {checklist && (
@@ -646,9 +648,9 @@ function Ending({ screen }) {
 /**
  * A run that stopped, or failed: what happened, what had been done, and how to send the log for
  * help, with the line that copies it.
- * @param {{ screen: import('./pacing.js').EndScreen, shareLogLine?: string }} props
+ * @param {{ screen: import('./pacing.js').EndScreen, shareLogLine?: string, offers?: import('react').ReactNode }} props
  */
-function Stopped({ screen, shareLogLine }) {
+function Stopped({ screen, shareLogLine, offers }) {
   const { problems, summaries, lines, closing } = screen;
   const [first = '', ...others] = problems;
   const [heading, reason] = split(first, { atColon: true });
@@ -669,6 +671,7 @@ function Stopped({ screen, shareLogLine }) {
           <Rows rows={summary.rows} />
         </section>
       ))}
+      {offers}
       {shareLogLine && (
         <div className="help">
           <p className="lede">If you need help, paste this line into PowerShell, as you did the first one, to copy your installer log. Then send it on.</p>

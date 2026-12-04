@@ -334,7 +334,7 @@ export function fakeMachine(home) {
      * My Drive a few seconds after Google Drive signs in. Each wait returns at once, except that
      * something from outside the Installer, such as a page connecting, is given `outside`
      * milliseconds of real time (10 seconds if not set) before a wait for it is counted out.
-     * @param {{ patience?: number, appears?: { after: number, folders: string[] }[], outside?: number }} waiting
+     * @param {{ patience?: number, appears?: { after: number, folders: string[] }[], outside?: number, again?: number }} waiting
      *   `folders` relative to the home
      */
     setWaiting: (waiting) => writeJson('waiting.json', waiting),

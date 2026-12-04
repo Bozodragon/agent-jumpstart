@@ -75,6 +75,29 @@ test("Claude's sign-in on the page: one screen with the explanation, Claude's pa
   assert.equal((await readOnlyLog(where.home)).text.includes('a1B2c3'), false, 'nor logged');
 });
 
+test("Claude's link shows on the page when Claude prints it on the line after \"visit:\", as Claude Code 2.1.336 does", async (t) => {
+  // Claude Code 2.1.336, piped: the address has a line of its own. Seen at a session on 2026-12-04,
+  // where the page then showed neither link nor code box and the sign-in waited for ever.
+  const link = 'https://claude.ai/oauth/authorize?code=true&state=xyz789';
+  const lines = ['Opening browser to sign in…', "If the browser didn't open, visit:", link, 'Paste code here if prompted > '];
+  const { where } = await aLaptopSignedOutOfClaude(t, {
+    status: [signedOut, signedIn],
+    login: { output: `${lines.join('\n')}\nLogin successful.\n`, readsALine: true },
+  });
+
+  const run = await runOnPage(where, 'york');
+  t.after(run.kill);
+  const page = run.connect();
+  const answering = answerEverything(page, run.answer, { channel: 'stable' });
+  const shows = await page.next((event) => event.type === 'signInShows' && event.codeBox !== undefined);
+  await run.answer(shows.codeBox, 'a1B2c3#state-9z');
+  await answering;
+  const result = await run.ended;
+
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal(shows.link?.url, link);
+});
+
 test("a code Claude turns down shows Claude's own reason with Try again or Skip for now, and Try again is the whole explained sign-in screen again", async (t) => {
   // Piped, Claude doesn't echo the code or end its prompt's line, so its reason, on stderr, joins it.
   const turnedDown = "Login failed: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt.";
@@ -208,6 +231,54 @@ test("when Claude's local listener can't start, its sign-in opens in a window of
   const log = (await readOnlyLog(where.home)).text;
   assert.ok(log.includes("Claude Code: sign-in said: Login failed: Couldn't start the local listener"), log);
   assert.match(log, /Claude Code: .*window of its own/);
+});
+
+test("a sign-in that prints no link the page can read is ended after three minutes and run in a window of its own, with what Claude printed in the log", async (t) => {
+  const { where, machine, logins } = await aLaptopSignedOutOfClaude(t, {
+    status: [signedOut, signedIn],
+    // Worded so no link can be read from it; it waits for a code that never comes.
+    // Ended, it exits with a failure.
+    login: [{ code: 1, output: 'Opening browser to sign in…\nSomething Claude has never said before\nPaste code here if prompted > ', readsALine: true }, { code: 0 }],
+  });
+  // The three minutes are counted, not waited, after a moment of real time for the page to connect.
+  await machine.setWaiting({ outside: 2_000 });
+
+  const run = await runOnPage(where, 'york');
+  t.after(run.kill);
+  const page = run.connect();
+  await answerEverything(page, run.answer, { channel: 'stable' });
+  const result = await run.ended;
+
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const [piped, inAWindow, ...more] = await logins();
+  assert.equal(piped.input, 'pipe');
+  assert.equal(inAWindow?.ownWindow, 'Sign in to Claude Code');
+  assert.deepEqual(more, []);
+  const log = (await readOnlyLog(where.home)).text;
+  assert.ok(log.includes('Claude Code: sign-in said: Something Claude has never said before'), log);
+  assert.match(log, /Claude Code: no link the page could show came within 180 seconds, so its sign-in runs in a window of its own/);
+});
+
+test("Stop, pressed while Claude's sign-in has shown no link yet, stops the run cleanly", async (t) => {
+  const { where } = await aLaptopSignedOutOfClaude(t, {
+    status: [signedOut],
+    login: { output: 'Opening browser to sign in…\n', readsALine: true },
+  });
+
+  const run = await runOnPage(where, 'york');
+  t.after(run.kill);
+  const page = run.connect();
+  const answering = answerEverything(page, run.answer, { channel: 'stable' }).catch(() => undefined);
+  await page.next((event) => event.type === 'signIn');
+  assert.equal((await run.stop()).status, 200);
+  await page.next((event) => event.type === 'problem');
+  await page.seen(page.events.at(-1)?.id ?? 0);
+  const result = await run.ended;
+  await answering;
+
+  assert.equal(result.code, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stderr, /Unhandled|ERR_UNHANDLED_REJECTION/, result.stderr);
+  assert.match((await readOnlyLog(where.home)).text, /Stopped: Stopped at your request\./);
 });
 
 test("a window sign-in that closes before Claude is signed in says so, with Try again or Skip for now, and Try again opens the window again, explained, with no try on the page first", async (t) => {

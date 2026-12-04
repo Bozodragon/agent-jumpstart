@@ -483,6 +483,9 @@ form { margin: 0; }
 /* The help comes in a beat after the problem, so a problem that the run goes on to ask about
    (Try again or Skip) never shows it. */
 .help { margin-top: 2.25rem; animation: fade-in .3s ease .5s both; }
+/* Start again and Send the log, under a run that ended without everything working (again.js). */
+.again { margin-top: 2rem; animation: fade-in .3s ease .5s both; }
+.again .actions { margin-top: 1rem; }
 
 /* ---- The ending: the one screen with everything at once ---- */
 .ending { display: grid; gap: 2rem; }
@@ -549,7 +552,7 @@ form { margin: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .shell, .dash, .box, .box::after, .bar i, .progress, .chevron, .thumb { transition: none; }
-  .screen, .check, .help, .sheet, .scrim { animation: none; }
+  .screen, .check, .help, .again, .sheet, .scrim { animation: none; }
   .did.is-now .did-mark { animation: none; }
   .screen.is-leaving { display: none; }
   .draw { animation: none; stroke-dashoffset: 0; }
